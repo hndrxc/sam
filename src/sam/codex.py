@@ -6,15 +6,19 @@ import shutil
 from contextlib import asynccontextmanager
 
 
+class AllowanceError(RuntimeError):
+    pass
+
+
 def check_allowance(account, usage):
     if (account.get("account") or {}).get("type") != "chatgpt":
-        raise RuntimeError("Sam requires Codex ChatGPT sign-in")
+        raise AllowanceError("Sam requires Codex ChatGPT sign-in")
     limits = usage.get("rateLimits") or {}
     if (usage.get("ordinaryUsageAllowed") is not True or not limits
             or limits.get("spendControlReached") or limits.get("rateLimitReachedType")
             or any((limits.get(k) or {}).get("usedPercent", 0) >= 95
                    for k in ("primary", "secondary"))):
-        raise RuntimeError("Included Codex usage unavailable or below 5% reserve")
+        raise AllowanceError("Included Codex usage unavailable or below 5% reserve")
 
 
 class Session:
@@ -107,8 +111,15 @@ async def session(cwd):
             await proc.wait()
 
 
-async def generate(cwd, prompt, save_thread, timeout=180, resume=None):
+async def preflight(cwd):
+    async with asyncio.timeout(30), session(cwd) as client:
+        await client.preflight()
+
+
+async def generate(cwd, prompt, save_thread, timeout=180, resume=None, reserve=None):
     async with asyncio.timeout(timeout):
         async with session(cwd) as client:
             await client.preflight()
+            if reserve:
+                reserve()
             return await client.compose(cwd, prompt, save_thread, resume)

@@ -23,8 +23,8 @@ TOOLS = [STATUS] + [
      "annotations": {"readOnlyHint": False, "destructiveHint": False,
                      "idempotentHint": True, "openWorldHint": False}}
     for name, desc, schema in [
-        ("pause", "Pause new claims. Keep the current claim.", EMPTY),
-        ("resume", "Allow new claims on the next successful poll.", EMPTY),
+        ("pause", "Pause claims, automatic publishing and reviews. An active turn may finish locally.", EMPTY),
+        ("resume", "Resume the existing local dispatch policy. Usage and scope limits still apply.", EMPTY),
         ("set_next_issue", "Prefer an eligible queued issue after the active claim.",
          {**EMPTY, "required": ["number"], "properties": {"number": {"type": "integer", "minimum": 1}}}),
     ]

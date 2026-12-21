@@ -36,6 +36,11 @@ def database(path):
             id TEXT PRIMARY KEY, claim_id INTEGER, head TEXT, payload TEXT);
         CREATE TABLE IF NOT EXISTS deliveries (
             event TEXT, subscriber TEXT, PRIMARY KEY(event,subscriber));
+        CREATE TABLE IF NOT EXISTS automation (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), enabled INTEGER DEFAULT 0,
+            reason TEXT, retry INTEGER);
+        INSERT OR IGNORE INTO automation(singleton) VALUES (1);
+        CREATE TABLE IF NOT EXISTS turns (claim_id INTEGER, started INTEGER);
     """)
     return db
 
@@ -67,15 +72,19 @@ def control(path, name, args):
             raise ValueError
         row = db.execute("SELECT * FROM queue").fetchone()
         count, = db.execute("SELECT COUNT(*) FROM subscriptions WHERE expires>?", (time.time(),)).fetchone()
+        from .automation import policy
+        settings = policy(db)
         return {"online": True, "mode": "github-review" if row["repo"] else "local-test",
-                "dispatch_enabled": False, "worker": dict(run) if run else None,
+                "dispatch_enabled": settings["enabled"] and not row["paused"] and not settings["hold"]
+                                    and not row["error"] and bool(row["repo"]),
+                "automation": settings, "worker": dict(run) if run else None,
                 "paused": bool(row["paused"]), "repository": row["repo"],
                 "active_issue": next((i for i in issues if i["number"] == number), None),
                 "next_issue": row["override"], "last_poll": row["checked"], "error": row["error"],
                 "queue": [i for i in issues if i["number"] != number], "subscriptions": count}
 
 
-def reconcile(path, repo, issues):
+def reconcile(path, repo, issues, claim_allowed=True):
     now = int(time.time())
     with closing(database(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -89,7 +98,7 @@ def reconcile(path, repo, issues):
         if claim and (claim["repo"] != repo or claim["number"] not in eligible):
             db.execute("UPDATE claims SET released=? WHERE id=?", (now, claim["id"]))
             claim = None
-        if not claim and eligible and not row["paused"]:
+        if not claim and eligible and not row["paused"] and claim_allowed:
             db.execute("INSERT INTO claims(repo,number,created) VALUES(?,?,?)",
                        (repo, override or eligible[0], now))
             override = None
@@ -125,12 +134,16 @@ def notify(path):
 def poll(path):
     try:
         config = read_config(path)
+        from .automation import REPO, before_claim, dispatch
+        if config["repo"] != REPO:
+            raise ValueError("Wrong playground")
         with app_client(config) as api:
             issues = snapshot(api)
         from .review import sync
         sync(path)
-        reconcile(path, config["repo"], issues)
+        reconcile(path, config["repo"], issues, before_claim(path, issues))
         notify(path)
+        dispatch(path)
     except FileNotFoundError:
         error = "GitHub App not configured"
     except httpx.HTTPStatusError as exc:
@@ -144,6 +157,8 @@ def poll(path):
 
 
 async def monitor(path):
+    from .automation import recover
+    await asyncio.to_thread(recover, path)
     while True:
         await asyncio.to_thread(poll, path)
         await asyncio.sleep(60)

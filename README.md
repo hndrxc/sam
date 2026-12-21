@@ -1,8 +1,49 @@
 # Sam
 
-Sam is a single-owner coding supervisor. The background service reads GitHub
-issues and reserves one in SQLite. Starting a new issue requires the CLI.
-An explicit owner review command can trigger a bounded follow-up turn.
+Sam is a single-owner coding supervisor. The background service polls GitHub,
+reserves one issue in SQLite and can publish signed README changes for review.
+
+## Autonomous playground mode
+
+Automatic dispatch is off on a new installation. Start the server and use
+these local controls in the same checkout. The setting persists across restarts.
+
+```powershell
+conda run -n sam python -m sam auto-on
+conda run -n sam python scripts/smoke.py
+# Disable new automatic runs and publication
+conda run -n sam python -m sam auto-off
+```
+
+Create an issue as `hndrxc` in the private `hndrxc/sam-playground` repo.
+Use the word `README` in the title and add the `agent-ready` label when ready
+for Sam to sign and push. Only request one short new documentation section.
+The worker supports a repository containing the README and optionally Sam's
+fixed CI workflow. Other file layouts require a different worker.
+
+On a successful poll Sam checks eligibility, starts one bounded Codex turn,
+validates and signs the result, pushes to `agent/issue-N` and opens a draft PR.
+CI and decisions are checked on subsequent polls. Expect about a minute
+between polls plus processing time. Approving releases the slot for the
+next independent task. Merge manually on GitHub.
+
+Ask Dot to call `pause` to stop new work, publication and review processing.
+An operation in flight can finish. Ask Dot to `resume` to restore the local
+policy. Dot cannot enable automatic dispatch if it is switched off locally.
+`auto-off` leaves review monitoring and explicit revision requests enabled.
+
+The SQLite budget reserves at most six worker turns per rolling 24 hours,
+including owner-requested revisions. It counts attempts even if a turn fails.
+The allowance check runs before a new automatic claim and before model calls.
+Sam checks again after five minutes on an allowance hold. The daily cap
+expires as the oldest turn leaves the window. This is a local turn limit,
+not a billing cap. The service uses ChatGPT sign-in only.
+
+Inspect `status.automation` for the limit, usage, hold and retry time.
+Validated commits and pushed branches resume publication without another
+model call. A restart in the middle of generation blocks the run for manual
+inspection. Preserve the checkout in `.sam/work` and check the signed history
+and PR before taking recovery action. Pausing or disabling never deletes work.
 
 ## Signed playground PRs
 
@@ -56,8 +97,7 @@ the first 12 to 40 lowercase hexadecimal characters of the current commit.
   queue for independent work. This does not submit a GitHub approval.
 - `/sam skip SHA` releases the issue without closing the PR or merging it.
 
-Pause stops review processing and new claims. Sam never merges. Merge manually
-on GitHub. A closed unmerged PR marks the issue skipped. Dependency checks
+Sam never merges. A closed unmerged PR marks the issue skipped. Dependency checks
 still require merge. The monitor ignores previously handled comment IDs.
 
 ## Run locally
@@ -124,26 +164,29 @@ This local prototype implements a subset of Streamable HTTP with
 [OpenAI MCP Events](https://developers.openai.com/plugins/build/mcp-events).
 Subscriptions last 24 hours and have no replay. Only the local operator
 can trigger a simulated event with `conda run -n sam python -m sam test-event`.
-It sends to all active subscribers. Zero deliveries means no active subscriber.
+It sends only to active PR subscribers.
 
 The private test setup uses Secure MCP Tunnel with the local token injected
 by the Windows launcher. Keep the plugin personal and the server on loopback.
 Anyone authorized to use the tunnel with its injected token can control the
-queue. Add per-user authorization before sharing access or enabling dispatch.
+queue. Keep this single-owner setup private. Add per-user authorization
+before sharing access. Only a local CLI command can enable autonomy.
 
 Rescan the private plugin when tools or events change. Ask Dot to check
 Sam's status and subscribe to `issue_claimed`. The next successful poll
 delivers the current claim and future new claims. Failed deliveries retry
-with a stable ID while the claim and subscription remain active. The separate
-PR simulation requires a subscription to
-`pr_ready_for_review` in the intended conversation. Check the subscription
-count, trigger the test event once, confirm Dot reports the simulated PR,
-then stop monitoring that event and confirm the count drops by one.
+with a stable ID while the claim and subscription remain active. Subscribe
+to `pr_ready_for_review` in the intended conversation for both real alerts
+and simulations. Keep both subscriptions active for end-to-end monitoring.
 
 ## This Windows checkout
 
 The per-user Startup shortcut `Sam Supervisor.lnk` runs
-`scripts/start-windows.ps1` at sign-in. It assumes the local Sam Conda
+`scripts/start-windows.ps1 -Watch` at sign-in. A single hidden watcher
+checks the local ports every 30 seconds and launches missing listeners.
+It allows extra startup time after a launch. Its PID and latest heartbeat are in
+`.sam/watch.status`. Port monitoring cannot detect a hung process that
+still listens. The PC must stay awake, online and signed in. It assumes the local Sam Conda
 environment and the existing ignored `.sam/start-tunnel.ps1`, tunnel client
 and profile. These local files do not travel with Git. Save or replace the
 restricted tunnel runtime key using `.\scripts\save-tunnel-key.ps1`.
@@ -151,4 +194,6 @@ The masked dialog verifies the encrypted file at
 `%LOCALAPPDATA%\SamSupervisor\runtime.dpapi` using Windows DPAPI for this user.
 Run `.\scripts\save-tunnel-key.ps1 -SelfTest` to test with dummy data. Without a saved key
 only Sam starts automatically. Logs are in `.sam/`. Check readiness at
-http://127.0.0.1:8766/readyz. Remove the shortcut to disable automatic startup.
+http://127.0.0.1:8766/readyz. Remove the shortcut to disable automatic startup
+at future sign-ins. Pause Sam before maintenance. Stop the watch process
+before manually stopping the listeners if you need them to stay down.

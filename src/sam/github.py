@@ -81,6 +81,7 @@ def snapshot(client):
             continue
         rank = next((i for i, label in enumerate(PRIORITY) if label in labels), 1)
         issues.append({"number": item["number"], "title": item["title"], "url": item["html_url"],
+                       "owner": item.get("user", {}).get("login"),
                        "priority": PRIORITY[rank], "eligible": dependencies_met(client, item, base)})
     return sorted(issues, key=lambda i: (PRIORITY.index(i["priority"]), i["number"]))
 

@@ -41,7 +41,8 @@ def test_local_worker_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "current_issue", lambda *_: {"title": "Test"})
     calls = []
 
-    async def generate(work, prompt, save):
+    async def generate(work, prompt, save, reserve):
+        reserve()
         calls.append(work)
         save("thread-1")
         return {"heading": "Purpose", "paragraph": "This repository hosts Sam integration tests."}

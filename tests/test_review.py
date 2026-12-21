@@ -121,7 +121,8 @@ def test_resume_thread_once_and_include_inline(setup, monkeypatch):
             pr["head"]["sha"] = new
         return ""
 
-    async def generate(cwd, prompt, save, resume):
+    async def generate(cwd, prompt, save, resume, reserve):
+        reserve()
         assert resume == "saved" and "inline note" in prompt
         calls.append(prompt)
         return {"heading": "Review", "paragraph": "Sam integration tests check signed draft PRs."}

@@ -10,12 +10,17 @@ from .server import create_app
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["serve", "test-event", "work", "publish"])
+    parser.add_argument("command", choices=["serve", "test-event", "work", "publish", "auto-on", "auto-off"])
     parser.add_argument("--issue", type=int)
     args = parser.parse_args()
     state = Path(".sam")
     state.mkdir(mode=0o700, exist_ok=True)
     db = state / "sam.db"
+    if args.command in ("auto-on", "auto-off"):
+        from .automation import configure
+        configure(db, args.command == "auto-on")
+        print("Autonomous dispatch setting saved:", args.command)
+        return
     if args.command in ("work", "publish"):
         from .worker import run
         if not args.issue or args.issue < 1:

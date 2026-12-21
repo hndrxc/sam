@@ -1,4 +1,4 @@
-"""Explicit one-claim README pilot. No background dispatch or GitHub writes by Codex."""
+"""Scoped README worker. Only the supervisor signs commits and publishes."""
 import asyncio
 import json
 import re
@@ -6,7 +6,7 @@ import subprocess
 from contextlib import closing
 from pathlib import Path
 
-from .codex import generate
+from .codex import AllowanceError, generate
 from . import signing, ci
 from .github import app_client, read_config, snapshot
 from .supervisor import active, database
@@ -47,7 +47,12 @@ def current_issue(path, number):
     if config["repo"] != REPO:
         raise RuntimeError("Wrong repository")
     with app_client(config) as api:
+        repo = api.get(str(api.base_url).rstrip("/")).raise_for_status().json()
+        if not repo["private"] or repo["default_branch"] != "main" or repo["full_name"] != REPO:
+            raise RuntimeError("Expected private playground on main")
         item = api.get(f"issues/{number}").raise_for_status().json()
+        if item["user"]["login"] != REPO.split("/")[0]:
+            raise RuntimeError("Only owner-authored issues are supported")
         if not any(i["number"] == number and i["eligible"] for i in snapshot(api)):
             raise RuntimeError("Issue no longer eligible")
         return {k: item[k] for k in ("title", "body", "updated_at")}
@@ -66,7 +71,8 @@ def validate(work, base, expected):
     command(work, "git", "diff", "--check", base)
 
 
-def run(path, number, publish=False):
+def run(path, number, publish=False, automatic=False):
+    from .automation import reserve
     path = path.resolve()
     branch = f"agent/issue-{number}"
     work = path.parent / "work" / f"issue-{number}"
@@ -78,13 +84,34 @@ def run(path, number, publish=False):
         if publish and not row:
             raise RuntimeError("Run work before publishing")
         issue = current_issue(path, number)
-        if not row:
+        if automatic and not re.search(r"\breadme\b", issue["title"], re.I):
+            raise RuntimeError("Automatic dispatch is restricted to README issues")
+
+        def guard():
+            if check_claim(db, number) != claim:
+                raise RuntimeError("Claim changed")
+            if automatic and not db.execute("SELECT enabled FROM automation").fetchone()[0]:
+                raise RuntimeError("Dispatch disabled")
+
+        if not row or row["state"] == "waiting_usage":
+            guard()
             with db:
-                db.execute("INSERT INTO runs(claim_id,branch,state,issue) VALUES(?,?,?,?)",
-                           (claim, branch, "preparing", json.dumps(issue)))
+                if row:
+                    if issue != json.loads(row["issue"]) or not db.execute(
+                            "UPDATE runs SET state='preparing' WHERE claim_id=? AND state='waiting_usage'",
+                            (claim,)).rowcount:
+                        raise RuntimeError("Stored issue changed")
+                else:
+                    db.execute("INSERT INTO runs(claim_id,branch,state,issue) VALUES(?,?,?,?)",
+                               (claim, branch, "preparing", json.dumps(issue)))
             work.parent.mkdir(exist_ok=True)
-            command(work.parent, "git", "clone", "--single-branch", "--branch", "main", REMOTE, str(work))
-            command(work, "git", "switch", "-c", branch)
+            if not row:
+                command(work.parent, "git", "clone", "--single-branch", "--branch", "main", REMOTE, str(work))
+                command(work, "git", "switch", "-c", branch)
+            if (command(work, "git", "status", "--porcelain")
+                    or command(work, "git", "branch", "--show-current") != branch
+                    or command(work, "git", "remote", "get-url", "origin") != REMOTE):
+                raise RuntimeError("Unexpected checkout")
             base = command(work, "git", "rev-parse", "HEAD")
             tree = command(work, "git", "ls-tree", "-r", base).splitlines()
             if any(not line.startswith("100644 blob ") or line.split("\t")[-1]
@@ -96,17 +123,20 @@ def run(path, number, publish=False):
             original = readme.read_bytes()
             prompt = ("Write one short section for the following playground issue. Return a plain heading "
                       "without Markdown and a single paragraph. Include the exact words Sam and integration "
-                      "tests in the paragraph. No markup, links or tools. " +
+                      "tests in the paragraph. Mention signed commits and draft pull requests. "
+                      "No markup, links or tools. " +
                       json.dumps({"issue": issue, "existing_readme": original.decode()}))
 
             def save_thread(tid):
                 with db:
                     db.execute("UPDATE runs SET state='writing', thread=? WHERE claim_id=?", (tid, claim))
 
-            if check_claim(db, number) != claim:
-                raise RuntimeError("Claim changed")
+            guard()
             try:
-                result = asyncio.run(generate(work, prompt, save_thread))
+                def start_turn():
+                    guard()
+                    reserve(db, claim)
+                result = asyncio.run(generate(work, prompt, save_thread, reserve=start_turn))
                 expected = original + (b"\n" if original.endswith(b"\n") else b"\n\n") + section(result).encode()
                 readme.write_bytes(expected)
                 ci.setup(work)
@@ -118,6 +148,10 @@ def run(path, number, publish=False):
                 with db:
                     db.execute("UPDATE runs SET state='validated',base=?,head=?,expected=? WHERE claim_id=?",
                                (base, head, expected, claim))
+            except AllowanceError:
+                with db:
+                    db.execute("UPDATE runs SET state='waiting_usage' WHERE claim_id=?", (claim,))
+                raise
             except Exception:
                 with db:
                     db.execute("UPDATE runs SET state='blocked' WHERE claim_id=?", (claim,))
@@ -148,9 +182,11 @@ def run(path, number, publish=False):
             if remote and remote.split()[0] != row["head"]:
                 raise RuntimeError("Remote branch already exists with different content")
             if not remote:
+                guard()
                 command(work, "git", "push", "origin", f"{row['head']}:refs/heads/{branch}")
             with db:
                 db.execute("UPDATE runs SET state='pushed' WHERE claim_id=?", (claim,))
+            guard()
             url = command(work, "gh", "pr", "create", "-R", REPO, "--draft", "--base", "main",
                           "--head", branch, "--title", issue["title"],
                           "--body", f"Closes #{number}\n\nAdds README documentation and a draft PR check. "
@@ -163,6 +199,9 @@ def run(path, number, publish=False):
 def revise(path, db, row):
     """One turn per explicit owner request, at most two repairs per claim."""
     from .review import api, matches
+    from .automation import allowed, hold, reserve
+    if not allowed(db):
+        return
     claim, head = row["claim_id"], row["head"]
     work = path.resolve().parent / "work" / f"issue-{row['number']}"
     number = int(row["pr"].rsplit("/", 1)[1])
@@ -200,7 +239,8 @@ def revise(path, db, row):
                   "paragraph including Sam integration tests, signed and draft. No tools. " +
                   json.dumps({"request": requests[0]["body"], "inline": comments,
                               "readme": row["expected"].decode()}))
-        result = asyncio.run(generate(work, prompt, lambda _: None, resume=row["thread"]))
+        result = asyncio.run(generate(work, prompt, lambda _: None, resume=row["thread"],
+                                      reserve=lambda: reserve(db, claim)))
         prefix, separator, _ = row["expected"].rpartition(b"\n## ")
         expected = prefix + b"\n" + section(result).encode()
         if not separator or expected == row["expected"]:
@@ -218,6 +258,10 @@ def revise(path, db, row):
         with db:
             db.execute("UPDATE runs SET head=?,expected=?,state='waiting_ci' WHERE claim_id=?",
                        (new, expected, claim))
+    except AllowanceError:
+        with db:
+            db.execute("UPDATE runs SET state='changes_requested' WHERE claim_id=?", (claim,))
+        hold(db, "Waiting for included Codex usage")
     except Exception:
         with db:
             db.execute("UPDATE runs SET state='blocked' WHERE claim_id=?", (claim,))
