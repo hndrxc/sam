@@ -1,0 +1,6 @@
+name: sam
+dependencies:
+  - python
+  - pip
+  - pip:
+      - -e .[test]

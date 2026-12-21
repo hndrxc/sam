@@ -1,0 +1,33 @@
+import argparse
+import secrets
+from pathlib import Path
+
+import uvicorn
+
+from .events import CallbackError, send_test
+from .server import create_app
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=["serve", "test-event"])
+    args = parser.parse_args()
+    state = Path(".sam")
+    state.mkdir(mode=0o700, exist_ok=True)
+    db = state / "sam.db"
+    if args.command == "test-event":
+        try:
+            count = send_test(db)
+        except CallbackError:
+            raise SystemExit("Callback delivery failed. Check the subscription.") from None
+        print(f"Delivered to {count} active subscription(s).")
+        return
+    token = state / "token"
+    if not token.exists():
+        token.touch(mode=0o600, exist_ok=False)
+        token.write_text(secrets.token_urlsafe(32))
+    uvicorn.run(create_app(db, token.read_text().strip()), host="127.0.0.1", port=8765)
+
+
+if __name__ == "__main__":
+    main()

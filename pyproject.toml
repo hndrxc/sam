@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sam-supervisor"
+version = "0.1.0"
+requires-python = ">=3.15"
+dependencies = ["starlette>=1,<2", "uvicorn>=0.35,<1", "urllib3>=2.6,<3"]
+
+[project.optional-dependencies]
+test = ["pytest>=9,<10", "mcp>=1.30,<2", "httpx>=0.28,<1", "httpx2"]
+
+[project.scripts]
+sam = "sam.__main__:main"
