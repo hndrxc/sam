@@ -17,7 +17,7 @@ import urllib3
 EMPTY = {"type": "object", "properties": {}, "additionalProperties": False}
 EVENT = {
     "name": "pr_ready_for_review",
-    "description": "Simulated PR readiness notification for testing Sam.",
+    "description": "Sam PR ready after signed commit and CI checks. Simulations have test=true.",
     "delivery": ["webhook"],
     "inputSchema": EMPTY,
     "payloadSchema": {

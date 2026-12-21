@@ -18,8 +18,8 @@ def main():
     db = state / "sam.db"
     if args.command in ("work", "publish"):
         from .worker import run
-        if args.issue != 1:
-            parser.error("The README pilot requires --issue 1")
+        if not args.issue or args.issue < 1:
+            parser.error("Provide a positive --issue number")
         print(run(db, args.issue, publish=args.command == "publish"))
         return
     if args.command == "test-event":

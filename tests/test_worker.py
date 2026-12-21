@@ -36,6 +36,8 @@ def test_local_worker_resume(tmp_path, monkeypatch):
     worker.command(repo, "git", "add", "README.md")
     worker.command(repo, "git", "commit", "-m", "Base")
     monkeypatch.setattr(worker, "REMOTE", str(repo))
+    monkeypatch.setattr(worker.signing, "commit",
+                        lambda cwd, msg: worker.command(cwd, "git", "commit", "-m", msg))
     monkeypatch.setattr(worker, "current_issue", lambda *_: {"title": "Test"})
     calls = []
 

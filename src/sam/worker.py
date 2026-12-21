@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .codex import generate
+from . import signing, ci
 from .github import app_client, read_config, snapshot
 from .supervisor import active, database
 
@@ -15,7 +16,9 @@ REMOTE = f"git@github.com:{REPO}.git"
 
 
 def command(cwd, *args):
+    import os
     return subprocess.run(args, cwd=cwd, timeout=45, check=True, stdout=subprocess.PIPE,
+                          env={**os.environ, "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"},
                           encoding="utf-8").stdout.strip()
 
 
@@ -53,8 +56,11 @@ def current_issue(path, number):
 def validate(work, base, expected):
     if (work / "README.md").read_bytes() != expected:
         raise RuntimeError("Unexpected README contents")
-    if command(work, "git", "diff", "--name-only", base) != "README.md":
-        raise RuntimeError("Expected README.md only")
+    files = set(command(work, "git", "diff", "--name-only", base).splitlines())
+    if files not in ({"README.md"}, {"README.md", ci.WORKFLOW}):
+        raise RuntimeError("Unexpected changed files")
+    if (work / ci.WORKFLOW).read_text() != ci.YAML:
+        raise RuntimeError("CI definition changed")
     if command(work, "git", "ls-files", "--others", "--exclude-standard"):
         raise RuntimeError("Unexpected files")
     command(work, "git", "diff", "--check", base)
@@ -80,8 +86,10 @@ def run(path, number, publish=False):
             command(work.parent, "git", "clone", "--single-branch", "--branch", "main", REMOTE, str(work))
             command(work, "git", "switch", "-c", branch)
             base = command(work, "git", "rev-parse", "HEAD")
-            if command(work, "git", "ls-tree", "-r", "--name-only", base) != "README.md":
-                raise RuntimeError("Pilot only supports a README-only repository")
+            tree = command(work, "git", "ls-tree", "-r", base).splitlines()
+            if any(not line.startswith("100644 blob ") or line.split("\t")[-1]
+                   not in {"README.md", ci.WORKFLOW} for line in tree):
+                raise RuntimeError("Unsupported playground tree")
             readme = work / "README.md"
             if readme.is_symlink() or not readme.is_file():
                 raise RuntimeError("Expected a regular README")
@@ -101,9 +109,10 @@ def run(path, number, publish=False):
                 result = asyncio.run(generate(work, prompt, save_thread))
                 expected = original + (b"\n" if original.endswith(b"\n") else b"\n\n") + section(result).encode()
                 readme.write_bytes(expected)
+                ci.setup(work)
+                command(work, "git", "add", "--", "README.md", ci.WORKFLOW)
                 validate(work, base, expected)
-                command(work, "git", "add", "--", "README.md")
-                command(work, "git", "commit", "-m", "Document the playground's role in Sam integration tests")
+                signing.commit(work, f"Document Sam integration tests for issue #{number}")
                 validate(work, base, expected)
                 head = command(work, "git", "rev-parse", "HEAD")
                 with db:
@@ -124,6 +133,9 @@ def run(path, number, publish=False):
                 or command(work, "git", "status", "--porcelain")):
             raise RuntimeError("Claim, issue or checkout changed")
         validate(work, row["base"], row["expected"])
+        signing.verify(work, row["head"])
+        if command(work, "gh", "api", "user", "--jq", ".login") != REPO.split("/")[0]:
+            raise RuntimeError("Unexpected GitHub account")
         existing = json.loads(command(work, "gh", "pr", "list", "-R", REPO, "--state", "all",
                                       "--head", branch, "--json", "url,headRefOid,state,baseRefName"))
         if existing:
@@ -140,9 +152,73 @@ def run(path, number, publish=False):
             with db:
                 db.execute("UPDATE runs SET state='pushed' WHERE claim_id=?", (claim,))
             url = command(work, "gh", "pr", "create", "-R", REPO, "--draft", "--base", "main",
-                          "--head", branch, "--title", "Document the playground’s purpose",
-                          "--body", f"Closes #{number}\n\nAdds a README section describing Sam integration tests. "
-                          "Sam verified the heading, paragraph, README-only diff and git diff --check.")
+                          "--head", branch, "--title", issue["title"],
+                          "--body", f"Closes #{number}\n\nAdds README documentation and a draft PR check. "
+                          "Sam validated the changed files and verified the SSH signature locally.")
         with db:
             db.execute("UPDATE runs SET state='draft',pr=? WHERE claim_id=?", (url, claim))
         return url
+
+
+def revise(path, db, row):
+    """One turn per explicit owner request, at most two repairs per claim."""
+    from .review import api, matches
+    claim, head = row["claim_id"], row["head"]
+    work = path.resolve().parent / "work" / f"issue-{row['number']}"
+    number = int(row["pr"].rsplit("/", 1)[1])
+    requests = db.execute("""SELECT head,body FROM decisions WHERE claim_id=? AND action='changes'
+                             ORDER BY id DESC""", (claim,)).fetchall()
+    if not requests or requests[0]["head"] != head or len(requests) > 2 or not row["thread"]:
+        with db:
+            db.execute("UPDATE runs SET state='blocked' WHERE claim_id=?", (claim,))
+        return
+
+    def guard():
+        pr = api(f"pulls/{number}")
+        if (pr["state"] != "open" or not matches(pr, row)
+                or command(work, "gh", "api", "user", "--jq", ".login") != REPO.split("/")[0]
+                or check_claim(db, row["number"]) != claim
+                or command(work, "git", "remote", "get-url", "--push", "origin") != REMOTE
+                or command(work, "git", "status", "--porcelain")):
+            raise RuntimeError("Review no longer current")
+
+    with db:
+        if not db.execute("""UPDATE runs SET state='revising' WHERE claim_id=?
+                            AND head=? AND state='changes_requested'""", (claim, head)).rowcount:
+            return
+    try:
+        guard()
+        current_issue(path, row["number"])
+        if command(work, "git", "rev-parse", "HEAD") != head:
+            raise RuntimeError("Local revision changed")
+        validate(work, row["base"], row["expected"])
+        signing.verify(work, head)
+        inline = api(f"pulls/{number}/comments?per_page=100")
+        comments = [i["body"] for i in inline if i["commit_id"] == head
+                    and i["user"]["login"] == REPO.split("/")[0]]
+        prompt = ("Revise only the last README section. Keep one plain heading and one plain "
+                  "paragraph including Sam integration tests, signed and draft. No tools. " +
+                  json.dumps({"request": requests[0]["body"], "inline": comments,
+                              "readme": row["expected"].decode()}))
+        result = asyncio.run(generate(work, prompt, lambda _: None, resume=row["thread"]))
+        prefix, separator, _ = row["expected"].rpartition(b"\n## ")
+        expected = prefix + b"\n" + section(result).encode()
+        if not separator or expected == row["expected"]:
+            raise RuntimeError("No revision produced")
+        guard()
+        (work / "README.md").write_bytes(expected)
+        command(work, "git", "add", "--", "README.md")
+        validate(work, row["base"], expected)
+        signing.commit(work, f"Address review on PR #{number}")
+        new = command(work, "git", "rev-parse", "HEAD")
+        guard()
+        if command(work, "git", "rev-parse", "HEAD^") != head:
+            raise RuntimeError("Unexpected parent")
+        command(work, "git", "push", "origin", f"{new}:refs/heads/{row['branch']}")
+        with db:
+            db.execute("UPDATE runs SET head=?,expected=?,state='waiting_ci' WHERE claim_id=?",
+                       (new, expected, claim))
+    except Exception:
+        with db:
+            db.execute("UPDATE runs SET state='blocked' WHERE claim_id=?", (claim,))
+        raise

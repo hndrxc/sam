@@ -30,6 +30,12 @@ def database(path):
             thread TEXT, base TEXT, head TEXT, expected BLOB, pr TEXT);
         CREATE TABLE IF NOT EXISTS receipts (
             claim_id INTEGER, subscriber TEXT, PRIMARY KEY(claim_id, subscriber));
+        CREATE TABLE IF NOT EXISTS decisions (
+            id INTEGER PRIMARY KEY, claim_id INTEGER, head TEXT, action TEXT, body TEXT);
+        CREATE TABLE IF NOT EXISTS alerts (
+            id TEXT PRIMARY KEY, claim_id INTEGER, head TEXT, payload TEXT);
+        CREATE TABLE IF NOT EXISTS deliveries (
+            event TEXT, subscriber TEXT, PRIMARY KEY(event,subscriber));
     """)
     return db
 
@@ -61,7 +67,7 @@ def control(path, name, args):
             raise ValueError
         row = db.execute("SELECT * FROM queue").fetchone()
         count, = db.execute("SELECT COUNT(*) FROM subscriptions WHERE expires>?", (time.time(),)).fetchone()
-        return {"online": True, "mode": "github-readonly" if row["repo"] else "local-test",
+        return {"online": True, "mode": "github-review" if row["repo"] else "local-test",
                 "dispatch_enabled": False, "worker": dict(run) if run else None,
                 "paused": bool(row["paused"]), "repository": row["repo"],
                 "active_issue": next((i for i in issues if i["number"] == number), None),
@@ -74,6 +80,9 @@ def reconcile(path, repo, issues):
     with closing(database(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM queue").fetchone()
+        done = {r[0] for r in db.execute("""SELECT c.number FROM claims c JOIN runs r
+                ON c.id=r.claim_id WHERE c.repo=? AND r.state IN ('approved','skipped','merged')""", (repo,))}
+        issues = [i for i in issues if i["number"] not in done]
         eligible = [i["number"] for i in issues if i["eligible"]]
         override = row["override"] if row["repo"] == repo and row["override"] in eligible else None
         claim = active(db)
@@ -118,6 +127,8 @@ def poll(path):
         config = read_config(path)
         with app_client(config) as api:
             issues = snapshot(api)
+        from .review import sync
+        sync(path)
         reconcile(path, config["repo"], issues)
         notify(path)
     except FileNotFoundError:
