@@ -10,11 +10,18 @@ from .server import create_app
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["serve", "test-event"])
+    parser.add_argument("command", choices=["serve", "test-event", "work", "publish"])
+    parser.add_argument("--issue", type=int)
     args = parser.parse_args()
     state = Path(".sam")
     state.mkdir(mode=0o700, exist_ok=True)
     db = state / "sam.db"
+    if args.command in ("work", "publish"):
+        from .worker import run
+        if args.issue != 1:
+            parser.error("The README pilot requires --issue 1")
+        print(run(db, args.issue, publish=args.command == "publish"))
+        return
     if args.command == "test-event":
         try:
             count = send_test(db)

@@ -1,7 +1,34 @@
 # Sam
 
-Sam is a single-owner coding supervisor. Phase 2 reads GitHub issues and
-reserves one in SQLite. It cannot change GitHub, launch Codex, or open PRs.
+Sam is a single-owner coding supervisor. The background service reads GitHub
+issues and reserves one in SQLite. Automatic worker dispatch remains disabled.
+
+## Phase 3 README pilot
+
+The local CLI supports an operator-triggered run for issue 1 in
+`hndrxc/sam-playground`. It requires an active eligible claim, an installed
+GitHub App for reads, Git SSH access, a ChatGPT-authenticated Codex CLI
+and GitHub CLI authorization for draft publication.
+
+```powershell
+conda run -n sam python -m sam work --issue 1
+# Inspect the printed diff before publishing.
+conda run -n sam python -m sam publish --issue 1
+```
+
+Sam clones main into `.sam/work/issue-1`, checks included usage and stops if
+either usage window is at least 95% used. It allows one three-minute App
+Server turn with a read-only sandbox. The model returns a heading and
+paragraph. Sam applies the section, checks the README-only diff and commits
+locally. Git commands have separate 45-second timeouts. No automatic repairs
+or API-key fallback are enabled. This pilot does not execute repository code.
+
+The publisher uses the operator's Git SSH and GitHub CLI accounts. It checks
+the claim, issue snapshot, branch and commit before publishing a draft.
+Sam stores the thread ID, checkout commit and PR URL in SQLite. Rerunning
+the commands after publication returns the recorded URL. A blocked run
+requires inspection before a retry. The MCP status tool includes the stored
+worker state and PR link. It does not monitor subsequent PR changes or CI.
 
 ## Run locally
 

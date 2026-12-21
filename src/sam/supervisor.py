@@ -25,6 +25,9 @@ def database(path):
             id INTEGER PRIMARY KEY, repo TEXT, number INTEGER,
             created INTEGER, released INTEGER);
         CREATE UNIQUE INDEX IF NOT EXISTS one_active ON claims((1)) WHERE released IS NULL;
+        CREATE TABLE IF NOT EXISTS runs (
+            claim_id INTEGER PRIMARY KEY, branch TEXT, state TEXT, issue TEXT,
+            thread TEXT, base TEXT, head TEXT, expected BLOB, pr TEXT);
         CREATE TABLE IF NOT EXISTS receipts (
             claim_id INTEGER, subscriber TEXT, PRIMARY KEY(claim_id, subscriber));
     """)
@@ -42,6 +45,8 @@ def control(path, name, args):
         issues = json.loads(row["issues"])
         claim = active(db)
         number = claim["number"] if claim else None
+        run = db.execute("SELECT state, branch, head, pr FROM runs WHERE claim_id=?",
+                         (claim["id"],)).fetchone() if claim else None
         if name == "set_next_issue":
             if set(args) != {"number"} or type(args["number"]) is not int:
                 raise ValueError
@@ -57,7 +62,8 @@ def control(path, name, args):
         row = db.execute("SELECT * FROM queue").fetchone()
         count, = db.execute("SELECT COUNT(*) FROM subscriptions WHERE expires>?", (time.time(),)).fetchone()
         return {"online": True, "mode": "github-readonly" if row["repo"] else "local-test",
-                "dispatch_enabled": False, "paused": bool(row["paused"]), "repository": row["repo"],
+                "dispatch_enabled": False, "worker": dict(run) if run else None,
+                "paused": bool(row["paused"]), "repository": row["repo"],
                 "active_issue": next((i for i in issues if i["number"] == number), None),
                 "next_issue": row["override"], "last_poll": row["checked"], "error": row["error"],
                 "queue": [i for i in issues if i["number"] != number], "subscriptions": count}
