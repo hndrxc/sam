@@ -1,7 +1,72 @@
 # Sam
 
-Sam is a single-owner coding supervisor. The background service polls GitHub,
-reserves one issue in SQLite and can publish signed README changes for review.
+Sam turns a labeled GitHub issue into a signed pull request and tells the
+owner through Dot when CI passes. The owner can request another revision
+on the same branch, approve the work or skip it. **Merging stays manual.**
+
+**Project status · December 21, 2026** — The autonomous README pilot is running
+on Windows. It handles one issue at a time in the private `hndrxc/sam-playground`
+repository. This public repository contains the supervisor itself. Sam
+currently writes one README section and supplies a fixed GitHub Actions check.
+
+## What we verified
+
+The five implementation phases produced three live playground PRs. The
+implementation links are public. The playground links require repository access.
+
+| Phase | Live result |
+| --- | --- |
+| [1. Dot connectivity](https://github.com/hndrxc/sam/commit/7549610) | Dot read Sam's status through a private MCP tunnel, subscribed to events and displayed a signed test notification for simulated PR #42. |
+| [2. GitHub integration](https://github.com/hndrxc/sam/commit/fa399f1) | A read-only GitHub App polled the private repository. Sam retained its claim on issue #1 across a restart and Dot reported the issue number and link. |
+| [3. Codex worker](https://github.com/hndrxc/sam/commit/de96a6d) | An operator started a bounded Codex turn. Sam validated the README-only diff in an isolated clone and published [PR #2](https://github.com/hndrxc/sam-playground/pull/2). The owner merged it. |
+| [4. Review loop](https://github.com/hndrxc/sam/commit/295a3e5) | GitHub verified the owner's SSH signature on [PR #4](https://github.com/hndrxc/sam-playground/pull/4). Sam resumed the saved thread after a change request, signed a revision, checked CI again and delivered one alert per revision. Approval released the claim before the owner merged. |
+| [5. Autonomous dispatch](https://github.com/hndrxc/sam/commit/9242a68) | Sam picked up [issue #5](https://github.com/hndrxc/sam-playground/issues/5) without a manual worker or publish command. It opened [PR #6](https://github.com/hndrxc/sam-playground/pull/6), passed CI and marked the PR ready. The Windows watcher restored the server and tunnel without a second worker run or duplicate deliveries. |
+
+### Latest verified run
+
+At the December 21 check, PR #6 was open and ready for review. GitHub
+verified [the signed commit](https://github.com/hndrxc/sam-playground/commit/0a93cab980977934a7163f263dd9a348dd8101e5).
+Both the [draft check](https://github.com/hndrxc/sam-playground/actions/runs/50757989168)
+and [ready check](https://github.com/hndrxc/sam-playground/actions/runs/50758153753) passed.
+SQLite recorded one worker run, one Codex turn, one claim delivery and one
+ready-for-review delivery. The live MCP smoke check reported dispatch enabled,
+two subscriptions and no polling error. Ask Dot for Sam's current `status`.
+
+**27 automated tests passed** at [`9242a68`](https://github.com/hndrxc/sam/tree/9242a68/tests).
+The suite also exercises simulated failures and edge cases, including stale
+approvals, duplicate decisions, dependency blocking, a usage cutoff, a timeout
+and recovery after an interrupted publication.
+
+## How it works
+
+| Component | Responsibility |
+| --- | --- |
+| [GitHub reader](src/sam/github.py) and [queue](src/sam/supervisor.py) | Poll issues with the GitHub App, check dependencies and store one active claim in SQLite. |
+| [Dispatch policy](src/sam/automation.py) | Restrict automatic work to the owner and playground, enforce the rolling turn limit and recover saved runs. |
+| [Codex App Server](src/sam/codex.py) and [worker](src/sam/worker.py) | Generate structured prose in a read-only turn. The supervisor applies it to an isolated checkout and validates the changed files. |
+| [Signing](src/sam/signing.py) and [CI](src/sam/ci.py) | Sign with the owner's SSH agent, publish through Git and GitHub CLI, and supply the fixed README check. |
+| [Review monitor](src/sam/review.py) | Check the current commit, process owner comments once and queue an alert for each ready revision. |
+| [MCP server](src/sam/server.py) and [events](src/sam/events.py) | Expose status and queue controls to Dot, verify callbacks and sign outgoing notifications. |
+
+## Current limits and next milestones
+
+- **Code changes.** The next milestone is a worker that can edit source
+  files and run each project's tests in isolation. Today the model returns
+  only a heading and paragraph. Sam rejects unsupported repository layouts.
+- **Deployment.** The current setup depends on a signed-in, awake Windows
+  computer. An always-on Linux service, additional repositories and
+  per-user authorization remain future work.
+- **Usage.** The pilot uses ChatGPT sign-in and local turn limits. A
+  dedicated API project with enforced spending controls remains a separate
+  deployment option to implement.
+- **Recovery.** Sam can continue publication from a validated commit or
+  pushed branch. Interrupted generation and failed repairs require inspection.
+  A failed check prevents promotion. Automatic diagnosis and repair of
+  arbitrary CI failures remain future work.
+
+For a fresh checkout, start with [Run locally](#run-locally). For an existing
+installation, see [Autonomous playground mode](#autonomous-playground-mode)
+and [Review commands](#review-commands).
 
 ## Autonomous playground mode
 
@@ -36,8 +101,8 @@ The SQLite budget reserves at most six worker turns per rolling 24 hours,
 including owner-requested revisions. It counts attempts even if a turn fails.
 The allowance check runs before a new automatic claim and before model calls.
 Sam checks again after five minutes on an allowance hold. The daily cap
-expires as the oldest turn leaves the window. This is a local turn limit,
-not a billing cap. The service uses ChatGPT sign-in only.
+expires as the oldest turn leaves the window. The cap counts turns, regardless
+of their cost. The service uses ChatGPT sign-in only.
 
 Inspect `status.automation` for the limit, usage, hold and retry time.
 Validated commits and pushed branches resume publication without another
@@ -140,7 +205,8 @@ Install the app only on that repository. It requests read access to issues
 and pull requests. Keep the resulting private key in `.sam/github.json`
 private. This file is unencrypted and Git-ignored. Restrict local folder access.
 Sam discovers the installation on its next poll and requests a token scoped to
-the configured repo. No personal GitHub CLI credentials are needed for polling.
+the configured repo. The app handles issue polling. The PR monitor and
+publisher also need the owner's authenticated GitHub CLI session.
 
 Every 60 seconds Sam refreshes open issues labeled `agent-ready`. It excludes PRs.
 `priority:high` wins over `priority:medium` (default) and `priority:low`.
