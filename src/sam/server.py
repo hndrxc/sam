@@ -1,8 +1,8 @@
 """Stateless Streamable HTTP subset with OpenAI's MCP Events extension."""
 import hmac
 import json
-import time
-from contextlib import closing
+import asyncio
+from contextlib import closing, asynccontextmanager, suppress
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -10,11 +10,25 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from .events import EMPTY, EVENT, CallbackError, connect, subscription
+from .events import EMPTY, EVENT, CLAIM, CallbackError, connect, subscription
+from .supervisor import control, monitor
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
-STATUS = {"name": "status", "description": "Read Sam's local connectivity test status.",
+STATUS = {"name": "status", "description": "Read Sam's queue, current claim and GitHub polling status.",
           "inputSchema": EMPTY, "annotations": {"readOnlyHint": True, "openWorldHint": False}}
+
+
+TOOLS = [STATUS] + [
+    {"name": name, "description": desc, "inputSchema": schema,
+     "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                     "idempotentHint": True, "openWorldHint": False}}
+    for name, desc, schema in [
+        ("pause", "Pause new claims. Keep the current claim.", EMPTY),
+        ("resume", "Allow new claims on the next successful poll.", EMPTY),
+        ("set_next_issue", "Prefer an eligible queued issue after the active claim.",
+         {**EMPTY, "required": ["number"], "properties": {"number": {"type": "integer", "minimum": 1}}}),
+    ]
+]
 
 
 def dispatch(path, method, params):
@@ -26,20 +40,17 @@ def dispatch(path, method, params):
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": [STATUS]}
+        return {"tools": TOOLS}
     if method == "events/list":
-        return {"events": [EVENT]}
+        return {"events": [EVENT, CLAIM]}
     if method in ("events/subscribe", "events/unsubscribe"):
         with closing(connect(path)) as db, db:
             return subscription(db, params, remove=method == "events/unsubscribe")
     if method == "tools/call":
-        if params["name"] != "status" or params.get("arguments", {}) != {}:
+        arguments = params.get("arguments", {})
+        if not isinstance(arguments, dict):
             raise ValueError
-        with closing(connect(path)) as db:
-            count, = db.execute("SELECT COUNT(*) FROM subscriptions WHERE expires>?",
-                                (time.time(),)).fetchone()
-        state = {"online": True, "mode": "local-test", "dispatch_enabled": False,
-                 "active_issue": None, "subscriptions": count}
+        state = control(path, params["name"], arguments)
         return {"content": [{"type": "text", "text": json.dumps(state)}],
                 "structuredContent": state}
     raise NotImplementedError
@@ -83,6 +94,16 @@ def create_app(path, token):
             return error(-32015, "CallbackEndpointError", data={"reason": "challenge_failed"})
         return JSONResponse({**envelope, "result": result})
 
-    app = Starlette(routes=[Route("/mcp", rpc, methods=["POST"])])
+    @asynccontextmanager
+    async def lifespan(app):
+        task = asyncio.create_task(monitor(path))
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    app = Starlette(routes=[Route("/mcp", rpc, methods=["POST"])], lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     return app

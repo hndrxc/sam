@@ -15,12 +15,13 @@ async def main():
             async with ClientSession(read, write) as session:
                 info = await session.initialize()
                 assert info.serverInfo.name == "sam"
-                assert [tool.name for tool in (await session.list_tools()).tools] == ["status"]
+                assert {tool.name for tool in (await session.list_tools()).tools} == {
+                    "status", "pause", "resume", "set_next_issue"}
                 result = await session.call_tool("status", {})
                 assert not result.isError and result.structuredContent["online"]
                 print(result.structuredContent)
         response = await http.post(url, json={"jsonrpc": "2.0", "id": 7, "method": "events/list"})
-        print(response.json()["result"]["events"][0]["name"])
+        print([e["name"] for e in response.json()["result"]["events"]])
 
 
 if __name__ == "__main__":

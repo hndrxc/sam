@@ -29,7 +29,7 @@ def test_auth_and_discovery(tmp_path):
     assert "events" in call(c, "initialize")["result"]["capabilities"]
     assert call(c, "events/list")["result"]["events"][0]["name"] == "pr_ready_for_review"
     assert call(c, "tools/list")["result"]["tools"][0]["annotations"]["readOnlyHint"]
-    assert call(c, "tools/call", name="pause")["error"]["code"] == -32602
+    assert call(c, "tools/call", name="pause")["result"]["structuredContent"]["paused"]
 
 
 def test_subscription(tmp_path, monkeypatch):

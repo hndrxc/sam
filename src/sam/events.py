@@ -28,6 +28,15 @@ EVENT = {
 }
 
 
+CLAIM = {
+    **EVENT, "name": "issue_claimed",
+    "description": "Sam reserved an eligible issue. Includes the current claim on subscription.",
+    "payloadSchema": {**EMPTY, "required": ["repository", "number", "url"],
+                      "properties": {"repository": {"type": "string"},
+                                     "number": {"type": "integer"}, "url": {"type": "string"}}},
+}
+
+
 class CallbackError(Exception):
     pass
 
@@ -76,11 +85,13 @@ def deliver(sub_id, url, key, message):
 def subscription(db, params, remove=False):
     delivery = params["delivery"]
     url = delivery["url"]
-    if (params["name"] != EVENT["name"] or params.get("arguments", {}) != {}
+    if (params["name"] not in (EVENT["name"], CLAIM["name"]) or params.get("arguments", {}) != {}
             or delivery["mode"] != "webhook" or not isinstance(url, str)):
         raise ValueError
-    # One local principal, one event, no filters.
+    # Preserve the IDs of existing PR subscriptions.
     ident = "sub_" + hashlib.sha256(url.encode()).hexdigest()
+    if params["name"] == CLAIM["name"]:
+        ident = "issue:" + ident
     if remove:
         db.execute("DELETE FROM subscriptions WHERE id=?", (ident,))
         return {}
@@ -123,7 +134,7 @@ def send_test(path):
              "timestamp": datetime.now(UTC).isoformat(), "cursor": None,
              "data": {"test": True, "message": "Sam test only. Simulated PR #42 is ready for review."}}
     with closing(connect(path)) as db:
-        rows = db.execute("SELECT id,url,key FROM subscriptions WHERE expires>?",
+        rows = db.execute("SELECT id,url,key FROM subscriptions WHERE expires>? AND id NOT LIKE 'issue:%'",
                           (time.time(),)).fetchall()
     for row in rows:
         deliver(*row, event)
